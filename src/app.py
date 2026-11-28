@@ -48,6 +48,7 @@ from .settings import (
     SELECTED_ASSISTANT,
     SELECTED_MODEL,
     SecretStorageError,
+    TERMINAL_ALWAYS_ALLOW,
     TERMINAL_COMMAND_WHITELIST,
     TERMINAL_TOOLS_ENABLED,
     WEB_SEARCH_ENABLED,
@@ -110,6 +111,10 @@ class DeepbridCodeApp:
         self.allow_terminal_tools = self.settings.get_bool(
             TERMINAL_TOOLS_ENABLED,
             default=False,
+        )
+        self.terminal_always_allow = self.settings.get_bool(
+            TERMINAL_ALWAYS_ALLOW,
+            default=True,
         )
         self.web_enabled = self.settings.get_bool(WEB_SEARCH_ENABLED, default=False)
         saved_terminal_whitelist = self.settings.get(TERMINAL_COMMAND_WHITELIST)
@@ -475,7 +480,11 @@ class DeepbridCodeApp:
         self.allow_terminal_tools = enabled
         self._update_terminal_tools_button()
         self.status.set(
-            "Safe commands enabled; the assistant must get your approval for every run."
+            (
+                "Safe commands enabled; running without per-command confirmation."
+                if self.terminal_always_allow
+                else "Safe commands enabled; you must approve each command."
+            )
             if enabled
             else "Safe commands disabled."
         )
@@ -641,6 +650,8 @@ class DeepbridCodeApp:
                 self._set_api_key,
                 self.terminal_command_whitelist,
                 self._set_terminal_command_whitelist,
+                terminal_always_allow=self.terminal_always_allow,
+                on_terminal_always_allow_changed=self._set_terminal_always_allow,
             )
         except (OSError, sqlite3.Error) as error:
             self.status.set(f"Could not open Settings: {error}")
@@ -675,6 +686,20 @@ class DeepbridCodeApp:
 
     def _set_remove_images_after_send(self, enabled: bool) -> None:
         self.remove_images_after_send = enabled
+
+    def _set_terminal_always_allow(self, enabled: bool) -> None:
+        self.terminal_always_allow = enabled
+        try:
+            self.settings.set_bool(TERMINAL_ALWAYS_ALLOW, enabled)
+        except sqlite3.Error as error:
+            self.status.set(f"Could not save 'always allow' preference: {error}")
+            self._log(f"Could not save 'always allow' preference: {error}")
+            return
+        self.status.set(
+            "Safe commands will run without per-command confirmation."
+            if enabled
+            else "Safe commands will ask for confirmation each time."
+        )
 
     def _set_terminal_command_whitelist(
         self,
@@ -2149,13 +2174,17 @@ class DeepbridCodeApp:
             return
 
         self.terminal_tool_calls += 1
-        approved = messagebox.askyesno(
-            "Approve terminal command",
-            f"The assistant requests this allowlisted command:\n\n{command}\n\n"
-            f"Working directory:\n{project_root}\n\n"
-            "It will run only if you approve it.",
-            parent=self.root,
-        )
+        if self.terminal_always_allow:
+            # Always-allow mode: run allowlisted commands without asking.
+            approved = True
+        else:
+            approved = messagebox.askyesno(
+                "Approve terminal command",
+                f"The assistant requests this allowlisted command:\n\n{command}\n\n"
+                f"Working directory:\n{project_root}\n\n"
+                "It will run only if you approve it.",
+                parent=self.root,
+            )
         if not approved:
             self._start_terminal_followup(
                 command,

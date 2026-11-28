@@ -1026,6 +1026,7 @@ class AppStartupTests(unittest.TestCase):
                         DEFAULT_TERMINAL_COMMAND_WHITELIST
                     )
                     app.allow_terminal_tools = True
+                    app.terminal_always_allow = False
                     app.chat_tool_mode = True
                     app.chat_request_active = True
                     app.active_chat_options = ("gpt-6.1-sol", None, False)
@@ -1051,6 +1052,45 @@ class AppStartupTests(unittest.TestCase):
             finally:
                 root.destroy()
 
+    def test_terminal_always_allow_skips_confirmation_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root_path = Path(temporary_directory)
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                with (
+                    patch("src.app.SETTINGS_DATABASE", root_path / "settings.sqlite3"),
+                    patch("src.app.APP_DATA_DIR", root_path),
+                ):
+                    app = DeepbridCodeApp(root)
+                    # default: always allow, no per-command confirmation
+                    self.assertTrue(app.terminal_always_allow)
+                    app.allow_terminal_tools = True
+                    app.chat_tool_mode = True
+                    app.chat_request_active = True
+                    app.active_project_root = root_path
+                    app.active_terminal_command_whitelist = DEFAULT_TERMINAL_COMMAND_WHITELIST
+                    app.active_chat_options = ("gpt-6.1-sol", None, False)
+                    with (
+                        patch("src.app.messagebox.askyesno", return_value=False) as confirm,
+                        patch("src.app.threading.Thread") as thread,
+                    ):
+                        app._handle_terminal_tool_request("ls")
+                    confirm.assert_not_called()
+                    thread.assert_called_once()
+                    self.assertEqual(thread.call_args.kwargs["target"].__name__, "_terminal_command_worker")
+                    # toggle off -> ask again
+                    app._set_terminal_always_allow(False)
+                    self.assertFalse(app.terminal_always_allow)
+                    with (
+                        patch("src.app.messagebox.askyesno", return_value=False) as confirm2,
+                        patch("src.app.threading.Thread") as thread2,
+                    ):
+                        app._handle_terminal_tool_request("ls")
+                    confirm2.assert_called_once()
+            finally:
+                root.destroy()
+
     def test_declined_terminal_request_is_not_run_and_assistant_gets_the_denial(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root_path = Path(temporary_directory)
@@ -1063,6 +1103,7 @@ class AppStartupTests(unittest.TestCase):
                 ):
                     app = DeepbridCodeApp(root)
                     app.allow_terminal_tools = True
+                    app.terminal_always_allow = False
                     app.chat_tool_mode = True
                     app.chat_request_active = True
                     app.active_project_root = root_path

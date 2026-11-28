@@ -127,10 +127,13 @@ in-memory conversation is preceded by a timestamped separator.
 
 Open a project folder and enable **Allow safe commands** in the top toolbar
 to let the assistant request a small set of local development operations. This
-option is off by default. Every request shows the exact command and project
-directory in a confirmation dialog; declining prevents execution. Edit the
-whitelist in **Settings** > **Command whitelist...**, with one pattern per
-line. An asterisk matches exactly one argument, not shell expansion; for
+option is off by default. By default **Always allow safe commands (no
+per-command confirmation)** is enabled: allowlisted commands run without a
+confirmation dialog. Uncheck it in **Settings** to require a confirmation
+dialog showing the exact command and project directory for every request;
+declining prevents execution. Commands are always limited to the allowlist.
+Edit the whitelist in **Settings** > **Command whitelist...**, with one pattern
+per line. An asterisk matches exactly one argument, not shell expansion; for
 example, `ls *` permits `ls -a`. The editor accepts patterns only for the
 safe operations supported by the app; arbitrary executables and scripts
 cannot be added:
