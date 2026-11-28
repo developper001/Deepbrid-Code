@@ -450,6 +450,78 @@ class DeepbridApiClientTests(unittest.TestCase):
         self.assertIn("/memories?id=8", requests[6].full_url)
         self.assertTrue(requests[8].full_url.endswith("/memories?all=1"))
 
+    def test_chat_attachment_field_is_documented_files_not_fichiers(self) -> None:
+        events = _StreamResponse([
+            ("", {"t": "hi"}),
+            ("done", {"message": {"content": "hi"}, "conversation_id": 1, "stopped": False}),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            attachment = Path(tmp) / "a.txt"
+            attachment.write_text("x", encoding="utf-8")
+            client = DeepbridApiClient("test-key")
+            with patch.object(client, "upload", return_value=99):
+                with patch("urllib.request.urlopen", return_value=events) as urlopen:
+                    client.chat_stream(
+                        "hi",
+                        attachment_paths=[attachment],
+                        on_event=lambda _n, _p: None,
+                    )
+        # find the POST /chat request (not PATCH /conversations)
+        chat_requests = [
+            call.args[0]
+            for call in urlopen.call_args_list
+            if call.args[0].full_url.endswith("/ai/chat")
+        ]
+        self.assertTrue(chat_requests)
+        body = json.loads(chat_requests[-1].data.decode("utf-8"))
+        self.assertEqual(body.get("files"), [99])
+        self.assertNotIn("fichiers", body)
+
+    def test_update_conversation_omits_null_and_sends_only_provided_fields(self) -> None:
+        client = DeepbridApiClient("test-key")
+        with patch.object(client, "_request") as request:
+            # nothing to change -> no request
+            client.update_conversation("1")
+            client.update_conversation("1", model=None)
+            request.assert_not_called()
+            # explicit null model must never clear the model
+            client.update_conversation("1", model=None, use_web=True)
+            kwargs = request.call_args.kwargs
+            self.assertEqual(kwargs["json_body"], {"use_web": True})
+            self.assertNotIn("model", kwargs["json_body"])
+            # assistant explicitly cleared; only provided fields sent
+            request.reset_mock()
+            client.update_conversation("1", assistant=None)
+            self.assertEqual(request.call_args.kwargs["json_body"], {"assistant": None})
+
+    def test_conversation_id_value_never_raises(self) -> None:
+        client = DeepbridApiClient("test-key")
+        self.assertEqual(client._conversation_id_value(42), 42)
+        self.assertEqual(client._conversation_id_value("42"), 42)
+        self.assertEqual(client._conversation_id_value(" 42 "), 42)
+        self.assertEqual(client._conversation_id_value("abc"), "abc")
+        self.assertEqual(client._conversation_id_value(""), "")
+
+    def test_temporary_conversation_flag(self) -> None:
+        client = DeepbridApiClient("test-key")
+        with patch.object(client, "_request", return_value={"message": {"content": "ok"}, "conversation_id": 5}) as request:
+            client.chat("hi", temporary=True)
+            body = request.call_args.kwargs["json_body"]
+            self.assertTrue(body["temporary"])
+        with patch.object(client, "_request", return_value={"id": 5}) as request:
+            client.create_conversation(temporary=True)
+            self.assertTrue(request.call_args.kwargs["json_body"]["temporary"])
+
+    def test_conversation_id_not_int_coerced_strictly(self) -> None:
+        client = DeepbridApiClient("test-key")
+        captured = {}
+        with patch.object(client, "_request", return_value={"message": {"content": "ok"}}) as request:
+            with patch.object(client, "update_conversation"):
+                # a non-numeric conversation id must not raise ValueError
+                client.chat("hi", conversation_id="abc")
+        body = request.call_args.kwargs["json_body"]
+        self.assertEqual(body["conversation_id"], "abc")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 
 SAFE_COMMAND_ARGUMENTS = {
@@ -85,23 +87,24 @@ def normalize_terminal_command_whitelist(
         if not pattern:
             continue
         tokens = _tokenize_command(pattern)
+        canonical = " ".join(tokens)
         supported = (
-            tokens == ["ls"]
+            canonical == "ls"
             or (
                 len(tokens) == 2
                 and tokens[0] == "ls"
                 and tokens[1] in {"-a", "--all", "*"}
             )
-            or pattern in SAFE_COMMAND_ARGUMENTS
+            or canonical in SAFE_COMMAND_ARGUMENTS
         )
         if not supported:
             raise ValueError(
                 f"Unsupported terminal whitelist pattern: {pattern!r}. "
                 "Only the built-in safe commands and ls option patterns are supported."
             )
-        if pattern in normalized:
+        if canonical in normalized:
             raise ValueError(f"Duplicate terminal whitelist pattern: {pattern!r}.")
-        normalized.append(pattern)
+        normalized.append(canonical)
     return tuple(normalized)
 
 
@@ -169,21 +172,105 @@ def parse_terminal_tool_request(
     content: str,
     whitelist: tuple[str, ...] | list[str] = DEFAULT_TERMINAL_COMMAND_WHITELIST,
 ) -> str | None:
+    """Parse a terminal tool request from model output.
+
+    Tolerant of real model output: leading/trailing prose, ```json code
+    fences, and surrounding whitespace. Returns ``None`` when no
+    ``deepbrid_tool == "terminal"`` object is present (a normal answer). If a
+    terminal request object is present but malformed, or the command is not
+    allowlisted, raises ``ValueError`` so the caller can send a corrective
+    message back to the model.
+    """
+    for result in _iter_json_objects(content):
+        if not isinstance(result, dict) or result.get("deepbrid_tool") != "terminal":
+            continue
+        if set(result) != {"deepbrid_tool", "command"}:
+            raise ValueError("The assistant returned an invalid terminal tool request.")
+        command = result.get("command")
+        if not isinstance(command, str):
+            raise ValueError("The requested command must be a string.")
+        command_tokens = _tokenize_command(command)
+        if not _match_whitelist_pattern(command_tokens, whitelist):
+            raise ValueError("The requested command does not match your Settings whitelist.")
+        return command
+    return None
+
+
+def _iter_json_objects(text: str) -> Iterator[object]:
+    """Yield JSON values found in ``text``, robust to fences/prose."""
+    if not isinstance(text, str):
+        return
+    stripped = text.strip()
+    if not stripped:
+        return
+    # 1) Whole-string JSON (fast path; also handles a bare object).
     try:
-        result = json.loads(content.strip())
+        yield json.loads(stripped)
+        return
     except json.JSONDecodeError:
-        return None
-    if not isinstance(result, dict) or result.get("deepbrid_tool") != "terminal":
-        return None
-    if set(result) != {"deepbrid_tool", "command"}:
-        raise ValueError("The assistant returned an invalid terminal tool request.")
-    command = result.get("command")
-    if not isinstance(command, str):
-        raise ValueError("The requested command must be a string.")
-    command_tokens = _tokenize_command(command)
-    if not _match_whitelist_pattern(command_tokens, whitelist):
-        raise ValueError("The requested command does not match your Settings whitelist.")
-    return command
+        pass
+    # 2) Fenced ```json ... ``` blocks.
+    for match in _CODE_FENCE_RE.finditer(text):
+        inner = match.group(1).strip()
+        if not inner:
+            continue
+        try:
+            yield json.loads(inner)
+            continue
+        except json.JSONDecodeError:
+            yield from _scan_balanced_objects(inner)
+    # 3) Balanced top-level objects embedded in prose.
+    yield from _scan_balanced_objects(text)
+
+
+_CODE_FENCE_RE = re.compile(r"```(?:json|JSON)?\s*(.*?)```", re.DOTALL)
+
+
+def _scan_balanced_objects(text: str) -> Iterator[object]:
+    """Yield JSON objects found by scanning for balanced ``{...}`` spans."""
+    index = 0
+    length = len(text)
+    while index < length:
+        start = text.find("{", index)
+        if start < 0:
+            return
+        end = _find_object_end(text, start)
+        if end is None:
+            return
+        snippet = text[start : end + 1]
+        try:
+            value = json.loads(snippet)
+        except json.JSONDecodeError:
+            value = None
+        if value is not None:
+            yield value
+        index = end + 1
+
+
+def _find_object_end(text: str, start: int) -> int | None:
+    """Return index of the ``}`` closing the object at ``start`` or None."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for position in range(start, len(text)):
+        character = text[position]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return position
+    return None
 
 
 def run_allowed_terminal_command(
