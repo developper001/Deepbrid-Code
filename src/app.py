@@ -420,20 +420,28 @@ class DeepbridCodeApp:
             pady=(4, 0),
         )
 
-        # Console toggle pinned outside the resizable workspace so it is always
-        # visible, even when the console pane is made tall.
+        # Status bar pinned outside the resizable workspace. The console toggle
+        # sits on the left of the status message and is always visible.
+        self.status_bar = ttk.Frame(self.root, padding=(8, 4))
+        self.status_bar.pack(fill="x", side="bottom")
         self.console_toggle_button = ttk.Button(
-            self.root,
+            self.status_bar,
             text="Toggle Console",
             command=self._toggle_console,
+            width=14,
+            padding=(4, 0),
         )
-        self.console_toggle_button.pack(side="bottom", fill="x", padx=8, pady=(0, 4))
+        self.console_toggle_button.pack(side="left", padx=(0, 4))
         self.status = tk.StringVar(
             value="Selected context stays local until sent to Deepbrid AI."
         )
-        ttk.Label(self.root, textvariable=self.status, relief="sunken", anchor="w", padding=5).pack(
-            fill="x", side="bottom"
-        )
+        ttk.Label(
+            self.status_bar,
+            textvariable=self.status,
+            relief="sunken",
+            anchor="w",
+            padding=5,
+        ).pack(fill="x", expand=True, side="left")
         self.progress = ttk.Progressbar(self.root, mode="indeterminate")
         self.progress.configure(style="Busy.Horizontal.TProgressbar")
 

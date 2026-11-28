@@ -95,8 +95,9 @@ class AppStartupTests(unittest.TestCase):
                     self.assertEqual(app.file_tree.master.grid_rowconfigure(1, "weight"), 0)
                     self.assertEqual(app.file_tree.master.grid_rowconfigure(4, "weight"), 1)
                     self.assertEqual(app.console_toggle_button.cget("text"), "Toggle Console")
-                    # toggle pinned outside resizable workspace -> always visible
-                    self.assertIs(app.console_toggle_button.master, app.root)
+                    # toggle pinned in always-visible status bar, outside workspace
+                    self.assertIs(app.console_toggle_button.master, app.status_bar)
+                    self.assertIs(app.status_bar.master, app.root)
                     action_buttons = app.add_files_button.master.pack_slaves()
                     self.assertLess(
                         action_buttons.index(app.add_files_button),
