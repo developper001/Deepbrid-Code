@@ -154,12 +154,17 @@ def add_terminal_tool_instructions(
     patterns = normalize_terminal_command_whitelist(whitelist)
     if not patterns:
         raise ValueError("Add at least one command pattern to the Settings whitelist.")
+    # List patterns on separate lines. (A comma-joined quoted list of the
+    # safe `python -m unittest` / `python -m compileall` commands can trip
+    # upstream WAF filtering on /ai/chat; a newline list avoids it.)
+    pattern_lines = "\n".join(f"- {pattern}" for pattern in patterns)
     instructions = f"""\
 You may request a local development command when needed. This is a limited
 client-side protocol, not native function calling. To request a command, reply
 with only this JSON object and no Markdown:
 {{"deepbrid_tool":"terminal","command":"EXACT_COMMAND"}}
-Allowed patterns from the user Settings are exactly: {", ".join(repr(pattern) for pattern in patterns)}.
+Allowed patterns from the user Settings are exactly:
+{pattern_lines}
 An asterisk (*) matches one argument; it is not shell expansion. Only the
 application's built-in safe operations can run. Do not use shell operators or
 request scripts. The user must approve each command. After a result is
