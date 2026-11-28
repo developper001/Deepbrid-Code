@@ -14,6 +14,9 @@ from typing import Callable, Iterable, Iterator, NoReturn
 
 
 API_BASE = "https://www.deepbrid.com/api/v1/ai"
+# Sentinel distinguishing "field not provided" from an explicit ``None``.
+_UNSET: object = object()
+
 LEGACY_MODEL_IDS = {
     "GPT-6.1 Sol · Best": "gpt-6.1-sol",
     "GPT-6 Luna · Fast": "gpt-6-luna",
@@ -263,12 +266,18 @@ class DeepbridApiClient:
         model: str | None = None,
         assistant: str | None = None,
         use_web: bool = False,
+        temporary: bool = False,
+        folder_id: int | None = None,
     ) -> str:
         body: dict[str, object] = {"use_web": use_web}
         if model:
             body["model"] = model
         if assistant:
             body["assistant"] = assistant
+        if temporary:
+            body["temporary"] = True
+        if folder_id is not None:
+            body["folder_id"] = folder_id
         result = self._request("POST", "/conversations", json_body=body)
         if not isinstance(result, dict):
             raise DeepbridApiError("Deepbrid returned an invalid new-conversation response.")
@@ -284,19 +293,32 @@ class DeepbridApiClient:
         self,
         conversation_id: str,
         *,
-        model: str | None,
-        assistant: str | None,
-        use_web: bool,
+        model: str | None | object = _UNSET,
+        assistant: str | None | object = _UNSET,
+        use_web: bool | object = _UNSET,
     ) -> None:
+        """PATCH a conversation sending only the fields that are provided.
+
+        Deepbrid documents ``PATCH /ai/conversations`` with "send only the
+        fields to change". ``model`` is never sent as ``null`` (an explicit
+        ``model=None`` is omitted so it cannot clear the model). ``assistant``
+        is sent only when provided; an explicit ``None`` clears it. ``use_web``
+        is sent only when provided. If nothing would change, no request is made.
+        """
+        body: dict[str, object] = {}
+        if model is not _UNSET and model is not None:
+            body["model"] = model
+        if assistant is not _UNSET:
+            body["assistant"] = assistant
+        if use_web is not _UNSET:
+            body["use_web"] = use_web
+        if not body:
+            return
         query = urllib.parse.urlencode({"id": conversation_id})
         self._request(
             "PATCH",
             f"/conversations?{query}",
-            json_body={
-                "model": model,
-                "assistant": assistant,
-                "use_web": use_web,
-            },
+            json_body=body,
         )
 
     def chat(
@@ -308,6 +330,7 @@ class DeepbridApiClient:
         conversation_id: str | None = None,
         assistant: str | None = None,
         attachment_paths: list[Path] | None = None,
+        temporary: bool = False,
     ) -> tuple[str, str | None]:
         model_id = LEGACY_MODEL_IDS.get(model, model) if model else None
         file_ids: list[int] = []
@@ -332,10 +355,12 @@ class DeepbridApiClient:
                 body["model"] = model_id
             if assistant:
                 body["assistant"] = assistant
+            if temporary:
+                body["temporary"] = True
         else:
-            body["conversation_id"] = int(conversation_id)
+            body["conversation_id"] = self._conversation_id_value(conversation_id)
         if file_ids:
-            body["fichiers"] = file_ids
+            body["files"] = file_ids
 
         result = self._request("POST", "/chat", json_body=body)
         if not isinstance(result, dict):
@@ -372,6 +397,7 @@ class DeepbridApiClient:
         conversation_id: str | None = None,
         assistant: str | None = None,
         attachment_paths: list[Path] | None = None,
+        temporary: bool = False,
         on_event: Callable[[str, object], None],
     ) -> AiChatResponse:
         model_id = LEGACY_MODEL_IDS.get(model, model) if model else None
@@ -392,10 +418,12 @@ class DeepbridApiClient:
                 body["model"] = model_id
             if assistant:
                 body["assistant"] = assistant
+            if temporary:
+                body["temporary"] = True
         else:
-            body["conversation_id"] = int(conversation_id)
+            body["conversation_id"] = self._conversation_id_value(conversation_id)
         if file_ids:
-            body["fichiers"] = file_ids
+            body["files"] = file_ids
 
         request = urllib.request.Request(
             f"{API_BASE}/chat",
@@ -476,7 +504,7 @@ class DeepbridApiClient:
         self._request(
             "POST",
             "/stop",
-            json_body={"conversation_id": int(conversation_id)},
+            json_body={"conversation_id": self._conversation_id_value(conversation_id)},
         )
 
     def generate_image(
@@ -500,7 +528,7 @@ class DeepbridApiClient:
             "quality": quality,
         }
         if conversation_id is not None:
-            body["conversation_id"] = int(conversation_id)
+            body["conversation_id"] = self._conversation_id_value(conversation_id)
         result = self._request("POST", "/image", json_body=body)
         if not isinstance(result, dict):
             raise DeepbridApiError("Deepbrid returned an invalid image response.")
@@ -613,6 +641,24 @@ class DeepbridApiClient:
     @staticmethod
     def _optional_string(value: object) -> str | None:
         return value if isinstance(value, str) and value else None
+
+    @staticmethod
+    def _conversation_id_value(conversation_id: str | int) -> str | int:
+        """Return a conversation id suitable for the API without ever raising.
+
+        Deepbrid uses numeric conversation ids, but the value round-trips as
+        either ``int`` or numeric ``str``. Coerce numeric strings to ``int``;
+        pass anything else through unchanged instead of raising ``ValueError``.
+        """
+        if isinstance(conversation_id, bool):
+            return str(conversation_id)
+        if isinstance(conversation_id, int):
+            return conversation_id
+        text = str(conversation_id).strip()
+        try:
+            return int(text)
+        except ValueError:
+            return text
 
     @staticmethod
     def _parse_media_files(raw_files: object) -> tuple[AiMediaFile, ...]:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,12 +17,21 @@ OUTPUT_LOG_PATH = "output_log_path"
 DIAGNOSTICS_ENABLED = "diagnostics_enabled"
 REMOVE_IMAGES_AFTER_SEND = "remove_images_after_send"
 TERMINAL_TOOLS_ENABLED = "terminal_tools_enabled"
+TERMINAL_ALWAYS_ALLOW = "terminal_always_allow"
 TERMINAL_COMMAND_WHITELIST = "terminal_command_whitelist"
 SELECTED_MODEL = "selected_model"
 SELECTED_ASSISTANT = "selected_assistant"
 WEB_SEARCH_ENABLED = "web_search_enabled"
 API_KEY = "api_key"
 KEYRING_SERVICE = "Deepbrid Code"
+
+
+def default_database_path() -> Path:
+    """Location of the shared settings SQLite database (no Tk required)."""
+    app_data = Path(
+        os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")
+    ) / "Deepbrid Code"
+    return app_data / "settings.sqlite3"
 
 
 class SecretStorageError(RuntimeError):

@@ -47,6 +47,8 @@ from .settings import (
     REMOVE_IMAGES_AFTER_SEND,
     SELECTED_ASSISTANT,
     SELECTED_MODEL,
+    SecretStorageError,
+    TERMINAL_ALWAYS_ALLOW,
     TERMINAL_COMMAND_WHITELIST,
     TERMINAL_TOOLS_ENABLED,
     WEB_SEARCH_ENABLED,
@@ -72,6 +74,7 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT_LOG_PATH = APP_ROOT / "diagnostics" / "deepbrid-code.log"
 MAX_IMAGE_PREVIEW_BYTES = 20 * 1024 * 1024
 MAX_TERMINAL_TOOL_CALLS_PER_TURN = 3
+MAX_TERMINAL_PROTOCOL_RETRIES = 2
 APP_ICON_PATH = Path(__file__).parent / "assets" / "deepbrid-code.ico"
 FALLBACK_MODELS = (
     AiModel("gpt-6.1-sol", "GPT-6.1 Sol · Best"),
@@ -109,6 +112,10 @@ class DeepbridCodeApp:
             TERMINAL_TOOLS_ENABLED,
             default=False,
         )
+        self.terminal_always_allow = self.settings.get_bool(
+            TERMINAL_ALWAYS_ALLOW,
+            default=True,
+        )
         self.web_enabled = self.settings.get_bool(WEB_SEARCH_ENABLED, default=False)
         saved_terminal_whitelist = self.settings.get(TERMINAL_COMMAND_WHITELIST)
         self.terminal_command_whitelist = load_terminal_command_whitelist(
@@ -121,7 +128,14 @@ class DeepbridCodeApp:
             self.diagnostics_enabled and bool(self.output_log_path.strip())
         )
         self.last_project = self.settings.get(LAST_PROJECT)
-        self.api_key = self.settings.get_secret(API_KEY) or ""
+        self.startup_warning: str | None = None
+        try:
+            self.api_key = self.settings.get_secret(API_KEY) or ""
+        except SecretStorageError as error:
+            # A broken OS credential store must not prevent the app from
+            # starting; run without a key and surface the problem.
+            self.api_key = ""
+            self.startup_warning = f"Could not access the credential store: {error}"
         self.api_key_generation = 0
         self.api_conversation_id: str | None = None
         self.api_models = list(FALLBACK_MODELS)
@@ -182,6 +196,7 @@ class DeepbridCodeApp:
         self.chat_stop_requested = False
         self.chat_tool_mode = False
         self.terminal_tool_calls = 0
+        self.terminal_protocol_retries = 0
         self.active_chat_options: tuple[str, str | None, bool] | None = None
         self.active_project_root: Path | None = None
         self.active_terminal_command_whitelist: tuple[str, ...] = ()
@@ -465,7 +480,11 @@ class DeepbridCodeApp:
         self.allow_terminal_tools = enabled
         self._update_terminal_tools_button()
         self.status.set(
-            "Safe commands enabled; the assistant must get your approval for every run."
+            (
+                "Safe commands enabled; running without per-command confirmation."
+                if self.terminal_always_allow
+                else "Safe commands enabled; you must approve each command."
+            )
             if enabled
             else "Safe commands disabled."
         )
@@ -598,6 +617,9 @@ class DeepbridCodeApp:
 
     def _startup(self) -> None:
         self._startup_after_id = None
+        if self.startup_warning:
+            self.status.set(self.startup_warning)
+            self._log(self.startup_warning)
         if self.last_project:
             project = Path(self.last_project)
             if project.is_dir():
@@ -628,6 +650,8 @@ class DeepbridCodeApp:
                 self._set_api_key,
                 self.terminal_command_whitelist,
                 self._set_terminal_command_whitelist,
+                terminal_always_allow=self.terminal_always_allow,
+                on_terminal_always_allow_changed=self._set_terminal_always_allow,
             )
         except (OSError, sqlite3.Error) as error:
             self.status.set(f"Could not open Settings: {error}")
@@ -662,6 +686,20 @@ class DeepbridCodeApp:
 
     def _set_remove_images_after_send(self, enabled: bool) -> None:
         self.remove_images_after_send = enabled
+
+    def _set_terminal_always_allow(self, enabled: bool) -> None:
+        self.terminal_always_allow = enabled
+        try:
+            self.settings.set_bool(TERMINAL_ALWAYS_ALLOW, enabled)
+        except sqlite3.Error as error:
+            self.status.set(f"Could not save 'always allow' preference: {error}")
+            self._log(f"Could not save 'always allow' preference: {error}")
+            return
+        self.status.set(
+            "Safe commands will run without per-command confirmation."
+            if enabled
+            else "Safe commands will ask for confirmation each time."
+        )
 
     def _set_terminal_command_whitelist(
         self,
@@ -1990,6 +2028,7 @@ class DeepbridCodeApp:
         )
         self.chat_tool_mode = self.active_project_root is not None
         self.terminal_tool_calls = 0
+        self.terminal_protocol_retries = 0
         self.active_chat_options = (selected_model, selected_assistant, web_enabled)
         api_prompt = (
             add_terminal_tool_instructions(
@@ -2135,13 +2174,17 @@ class DeepbridCodeApp:
             return
 
         self.terminal_tool_calls += 1
-        approved = messagebox.askyesno(
-            "Approve terminal command",
-            f"The assistant requests this allowlisted command:\n\n{command}\n\n"
-            f"Working directory:\n{project_root}\n\n"
-            "It will run only if you approve it.",
-            parent=self.root,
-        )
+        if self.terminal_always_allow:
+            # Always-allow mode: run allowlisted commands without asking.
+            approved = True
+        else:
+            approved = messagebox.askyesno(
+                "Approve terminal command",
+                f"The assistant requests this allowlisted command:\n\n{command}\n\n"
+                f"Working directory:\n{project_root}\n\n"
+                "It will run only if you approve it.",
+                parent=self.root,
+            )
         if not approved:
             self._start_terminal_followup(
                 command,
@@ -2186,6 +2229,57 @@ class DeepbridCodeApp:
             self.chat_events.put(("terminal-command-error", str(error)))
         else:
             self.chat_events.put(("terminal-command-success", result))
+
+    def _start_terminal_correction(self, reason: str) -> None:
+        """Re-ask the model after a malformed/not-allowed tool request."""
+        options = self.active_chat_options
+        if options is None:
+            self._set_chat_idle()
+            message = "Could not continue because the original chat options are unavailable."
+            self._append_chat("Terminal tool status", message)
+            self.status.set(message)
+            return
+        model, assistant, web_enabled = options
+        correction = (
+            "Your previous response was not a valid terminal tool request.\n"
+            f"Reason: {reason}\n"
+            "Reply with ONLY one JSON object and nothing else, no Markdown, no "
+            "code fences, no prose:\n"
+            '{"deepbrid_tool":"terminal","command":"EXACT_COMMAND"}\n'
+            "Use an allowed command exactly. If no command is needed, answer normally."
+        )
+        api_prompt = (
+            add_terminal_tool_instructions(
+                correction,
+                self.active_terminal_command_whitelist,
+            )
+            if self.chat_tool_mode
+            else correction
+        )
+        self._append_chat("Terminal tool status", f"Retrying ({self.terminal_protocol_retries}): {reason}")
+        self.chat_request_active = True
+        self.chat_stop_requested = False
+        self.chat_answer_started = False
+        self.terminal_tools_button.configure(state="disabled")
+        self.send_button.configure(
+            text="Stop",
+            command=self._stop_chat,
+            state="normal" if self.api_conversation_id else "disabled",
+        )
+        self._start_progress()
+        worker = threading.Thread(
+            target=self._chat_worker,
+            args=(api_prompt, [], model, assistant, web_enabled),
+            name="deepbrid-chat-tool-correction",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError as error:
+            self._set_chat_idle()
+            message = f"Could not retry after a terminal tool error: {error}"
+            self._append_chat("Terminal tool status", message)
+            self.status.set(message)
 
     def _start_terminal_followup(
         self,
@@ -2343,6 +2437,7 @@ class DeepbridCodeApp:
         self.chat_request_active = False
         self.chat_stop_requested = False
         self.chat_tool_mode = False
+        self.terminal_protocol_retries = 0
         self.active_chat_options = None
         self.active_project_root = None
         self.active_terminal_command_whitelist = ()
@@ -2378,6 +2473,15 @@ class DeepbridCodeApp:
                             self.active_terminal_command_whitelist,
                         )
                     except ValueError as error:
+                        # Malformed/not-allowed tool request: send a corrective
+                        # message and let the model retry, bounded. Do not abort
+                        # the whole turn on a single bad model output.
+                        if self.terminal_protocol_retries < MAX_TERMINAL_PROTOCOL_RETRIES:
+                            self.terminal_protocol_retries += 1
+                            if payload.conversation_id is not None:
+                                self.api_conversation_id = payload.conversation_id
+                            self._start_terminal_correction(str(error))
+                            continue
                         self._set_chat_idle()
                         self._append_chat("Terminal tool status", str(error))
                         self.status.set(str(error))
@@ -2689,7 +2793,7 @@ def main() -> None:
     root = tk.Tk()
     try:
         DeepbridCodeApp(root)
-    except (OSError, sqlite3.Error, ValueError) as error:
+    except (OSError, sqlite3.Error, ValueError, SecretStorageError) as error:
         messagebox.showerror("Could not start Deepbrid Code", str(error))
         root.destroy()
         return

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -149,6 +150,44 @@ class TerminalToolTests(unittest.TestCase):
                         ("ls",),
                     )
             run.assert_not_called()
+
+    def test_parser_is_tolerant_of_fences_prose_and_whitespace(self) -> None:
+        command = "git status --short --branch"
+        self.assertEqual(
+            parse_terminal_tool_request(
+                "```json\n" + json.dumps({"deepbrid_tool": "terminal", "command": command}) + "\n```"
+            ),
+            command,
+        )
+        self.assertEqual(
+            parse_terminal_tool_request(
+                "Sure, let me check.\n"
+                + json.dumps({"deepbrid_tool": "terminal", "command": command})
+                + "\nOne moment."
+            ),
+            command,
+        )
+        self.assertEqual(
+            parse_terminal_tool_request(
+                "  \r\n" + json.dumps({"deepbrid_tool": "terminal", "command": command}) + "  \r\n"
+            ),
+            command,
+        )
+        # no tool object -> normal answer
+        self.assertIsNone(parse_terminal_tool_request("```json\n{\"foo\": 1}\n```"))
+        self.assertIsNone(parse_terminal_tool_request("Here is a regular answer."))
+
+    def test_parser_still_rejects_invalid_terminal_requests(self) -> None:
+        with self.assertRaisesRegex(ValueError, "invalid terminal tool request"):
+            parse_terminal_tool_request('```json\n{"deepbrid_tool":"terminal","command":"ls","extra":1}\n```')
+        with self.assertRaisesRegex(ValueError, "whitelist"):
+            parse_terminal_tool_request('{"deepbrid_tool":"terminal","command":"python -c \\"print(1)\\""}')
+
+    def test_whitelist_patterns_are_canonicalized(self) -> None:
+        self.assertEqual(
+            normalize_terminal_command_whitelist(["git  status   --short --branch", "ls"]),
+            ("git status --short --branch", "ls"),
+        )
 
     def test_process_output_is_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

@@ -46,6 +46,8 @@ class SettingsDialog:
         on_api_key_changed: Callable[[str], None] | None = None,
         terminal_command_whitelist: tuple[str, ...] = DEFAULT_TERMINAL_COMMAND_WHITELIST,
         on_terminal_whitelist_changed: Callable[[tuple[str, ...]], None] | None = None,
+        terminal_always_allow: bool = True,
+        on_terminal_always_allow_changed: Callable[[bool], None] | None = None,
     ) -> None:
         self.settings = settings
         self.on_dark_theme_changed = on_dark_theme_changed
@@ -58,8 +60,13 @@ class SettingsDialog:
             terminal_command_whitelist
         )
         self.on_terminal_whitelist_changed = on_terminal_whitelist_changed
+        self.on_terminal_always_allow_changed = on_terminal_always_allow_changed
         self.terminal_whitelist_dialog: TerminalWhitelistDialog | None = None
         self.dialog = tk.Toplevel(parent)
+        self.terminal_always_allow = tk.BooleanVar(
+            master=self.dialog,
+            value=terminal_always_allow,
+        )
         self.dialog.title("Settings")
         self.dialog.geometry("640x560")
         self.dialog.minsize(560, 500)
@@ -243,9 +250,16 @@ class SettingsDialog:
             sticky="e",
             padx=(8, 0),
         )
-        ttk.Separator(content).grid(row=10, column=0, sticky="ew", pady=(14, 10))
+        ttk.Checkbutton(
+            content,
+            text="Always allow safe commands (no per-command confirmation)",
+            variable=self.terminal_always_allow,
+            command=self._save_terminal_always_allow,
+            state="normal" if on_terminal_always_allow_changed else "disabled",
+        ).grid(row=10, column=0, sticky="w", pady=(8, 0))
+        ttk.Separator(content).grid(row=11, column=0, sticky="ew", pady=(14, 10))
         ttk.Label(content, text="Diagnostics", font=("TkDefaultFont", 12, "bold")).grid(
-            row=11,
+            row=12,
             column=0,
             sticky="w",
             pady=(0, 6),
@@ -271,15 +285,15 @@ class SettingsDialog:
             text="Enable diagnostics file logging",
             variable=self.diagnostics_enabled,
             command=self._save_diagnostics_enabled,
-        ).grid(row=12, column=0, sticky="w")
+        ).grid(row=13, column=0, sticky="w")
         ttk.Label(content, text="Diagnostics file path (kept when logging is disabled)").grid(
-            row=13,
+            row=14,
             column=0,
             sticky="w",
             pady=(6, 0),
         )
         log_path_controls = ttk.Frame(content)
-        log_path_controls.grid(row=14, column=0, sticky="ew", pady=(6, 0))
+        log_path_controls.grid(row=15, column=0, sticky="ew", pady=(6, 0))
         log_path_controls.columnconfigure(0, weight=1)
         ttk.Entry(
             log_path_controls,
@@ -305,13 +319,13 @@ class SettingsDialog:
             textvariable=self.output_log_status,
         )
         self.output_log_status_label.grid(
-            row=15,
+            row=16,
             column=0,
             sticky="w",
             pady=(4, 0),
         )
         ttk.Label(content, textvariable=self.status).grid(
-            row=16,
+            row=17,
             column=0,
             sticky="w",
             pady=(8, 0),
@@ -407,6 +421,11 @@ class SettingsDialog:
                 )
             except tk.TclError:
                 self.api_key_test_active = False
+
+    def _save_terminal_always_allow(self) -> None:
+        if self.on_terminal_always_allow_changed is None:
+            return
+        self.on_terminal_always_allow_changed(self.terminal_always_allow.get())
 
     def _open_terminal_whitelist(self) -> None:
         if self.on_terminal_whitelist_changed is None:
