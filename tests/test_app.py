@@ -95,10 +95,12 @@ class AppStartupTests(unittest.TestCase):
                     self.assertEqual(app.file_tree.master.grid_rowconfigure(1, "weight"), 0)
                     self.assertEqual(app.file_tree.master.grid_rowconfigure(4, "weight"), 1)
                     self.assertEqual(app.console_toggle_button.cget("text"), "Toggle Console")
-                    action_buttons = app.console_toggle_button.master.pack_slaves()
+                    # toggle pinned outside resizable workspace -> always visible
+                    self.assertIs(app.console_toggle_button.master, app.root)
+                    action_buttons = app.add_files_button.master.pack_slaves()
                     self.assertLess(
-                        action_buttons.index(app.console_toggle_button),
                         action_buttons.index(app.add_files_button),
+                        action_buttons.index(app.model_selector),
                     )
                     self.assertLess(
                         action_buttons.index(app.model_selector),

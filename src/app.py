@@ -379,13 +379,7 @@ class DeepbridCodeApp:
         self.message.bind("<Return>", self._send_on_return)
         self.message.bind("<Control-Return>", self._insert_message_newline)
         actions = ttk.Frame(chat_panel)
-        actions.pack(fill="x")
-        self.console_toggle_button = ttk.Button(
-            actions,
-            text="Toggle Console",
-            command=self._toggle_console,
-        )
-        self.console_toggle_button.pack(side="left", pady=(4, 0))
+        actions.pack(side="bottom", fill="x")
         self.add_files_button = ttk.Button(
             actions,
             text="Add files...",
@@ -426,6 +420,14 @@ class DeepbridCodeApp:
             pady=(4, 0),
         )
 
+        # Console toggle pinned outside the resizable workspace so it is always
+        # visible, even when the console pane is made tall.
+        self.console_toggle_button = ttk.Button(
+            self.root,
+            text="Toggle Console",
+            command=self._toggle_console,
+        )
+        self.console_toggle_button.pack(side="bottom", fill="x", padx=8, pady=(0, 4))
         self.status = tk.StringVar(
             value="Selected context stays local until sent to Deepbrid AI."
         )
